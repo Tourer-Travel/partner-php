@@ -1,0 +1,2662 @@
+{
+ "openapi": "3.1.0",
+ "info": {
+  "title": "Tourer Travel Partner API",
+  "version": "2.1",
+  "summary": "Havalimanı ve şehirler arası özel transfer için acenta API'si",
+  "description": "Havalimanı ve şehirler arası özel transfer hizmetleri için Partner API.\n\nHizmet alanı Türkiye ve Kuzey Kıbrıs (KKTC). Alış ve varış noktasının ikisi de bu alanda olmalıdır,\naksi halde HTTP 422 döner. Güney Kıbrıs dahil değildir. Türkiye ile KKTC arasında transfer yoktur.\nÖrnek: Ercan Havalimanı (ECN) KKTC içindedir.\n\nService area: Turkey and Northern Cyprus (KKTC). Both pickup and drop-off must be inside\nthis area, otherwise HTTP 422 is returned. Southern Cyprus is not included. Transfers between Turkey and\nNorthern Cyprus are not available.\n\n## Kimlik doğrulama\n\nHer istek HMAC-SHA256 ile imzalanır. Dört başlık zorunludur: `X-Partner-Key`, `X-Partner-Timestamp`,\n`X-Partner-Nonce`, `X-Partner-Signature`. İmzalanacak metin, satır sonu (`\\n`) ile birleştirilmiş şu altı değerdir:\nHTTP metodu, istek yolu (örnek `/api/partner/v1/search`), ham sorgu dizesi (yoksa boş), timestamp, nonce ve\ngövdenin SHA-256 özeti (onaltılık). Gövde yoksa boş metnin özeti kullanılır. İmza, bu metnin `api_secret` ile\nHMAC-SHA256 hesabıdır (onaltılık küçük harf).\n\n- Timestamp sunucu saatinden en fazla 60 saniye sapabilir.\n- Nonce 8 ile 128 karakter arasında olmalı ve her istekte farklı olmalıdır. Tekrar eden nonce 401 döner.\n- Gövde en fazla 256 KB olabilir. Aşılırsa 413 döner. `/payment` için sınır 64 KB'tır.\n- Acentada IP kısıtı tanımlıysa, listede olmayan adresten gelen istek 403 alır.\n\n## Test modu\n\n`pk_test_` ile başlayan anahtar test modudur. Production ile aynı adres kullanılır, anahtar öneki modu belirler.\nTest anahtarı kendi `api_secret` değeriyle imzalar. `/search`, `/quote`, `/vehicles` yanıtlarında `sandbox: true`\nalanı bulunur. `/payment` çağrısında yalnız `card` yönteminde iyzico'ya istek gitmez ve ödeme simüle edilir,\nyanıtta `payment_method: sandbox` ve `sandbox: true` döner. `cash` ve `external` yöntemlerinde rezervasyon\ntest rezervasyonu (`is_test`) olarak oluşturulur ve komisyon kaydı yazılmaz. Bildirim adresine giden\n`payment.success` olayında yalnız simüle kart ödemesinde `sandbox: true` bulunur.\n\n## Hız sınırı\n\nSınırlar acente bazındadır ve pencere 1 dakikadır. Aşıldığında HTTP 429 döner.\n`/payment` dışındaki uçlar `Retry-After: 60` başlığı da gönderir.\n\n| Uç nokta | Sınır |\n|---|---|\n| POST /search | `api_rate_limit` (varsayılan 120, 0 sınırsız) |\n| POST /quote | `api_rate_limit` (varsayılan 120, 0 sınırsız) |\n| POST /checkout | `api_rate_limit` / 4, en az 10 (0 sınırsız) |\n| POST /payment | 10 |\n| GET /order_status | 20 |\n| PATCH /booking | 10 |\n| POST /cancel | 10 |\n| GET /vehicles, GET /min_advance | sınır yok |\n\n## Yanıt biçimi\n\nBaşarılı yanıtlar `{\"success\": true, \"message\": \"...\", \"data\": {...}}` biçimindedir. Hata yanıtları\n`{\"success\": false, \"error\": \"...\", \"errors\": {...}}` biçimindedir. `errors` alan bazlı doğrulama mesajlarını taşır.\n\n## Bildirim adresi (webhook)\n\nOlaylar acentanın tanımlı HTTPS adresine POST edilir. İmza doğrulaması `webhooks` bölümünde anlatılır.\n\n## Yapay zeka asistanı (MCP)\n\nAcentalar kendi asistanlarını https://tourertravel.com/mcp adresine acenta panelindeki MCP anahtarıyla\n(Ayarlar, API) bağlayabilir. Anahtar `Authorization: Bearer tmcp_live_...` (test: `tmcp_test_...`)\nbaşlığıyla gönderilir. Bu bağlantıda `get_transfer_quote` fiyatları `/quote` ile aynı acenta fiyatlandırmasını\nkullanır. `booking_url` açıldığında `/checkout` ile aynı acenta ödeme sayfası oluşturulur.\n",
+  "contact": {
+   "email": "api@tourertravel.com",
+   "url": "https://tourertravel.com"
+  }
+ },
+ "servers": [
+  {
+   "url": "https://tourertravel.com/api/partner/v1",
+   "description": "Production ve test modu (anahtar önekine göre)"
+  }
+ ],
+ "security": [
+  {
+   "partnerKey": [],
+   "partnerTimestamp": [],
+   "partnerNonce": [],
+   "partnerSignature": []
+  }
+ ],
+ "tags": [
+  {
+   "name": "Transfer",
+   "description": "Araç arama ve bilgi uçları"
+  },
+  {
+   "name": "Booking",
+   "description": "Sipariş, ödeme, düzenleme ve iptal uçları"
+  }
+ ],
+ "paths": {
+  "/search": {
+   "post": {
+    "operationId": "searchVehicles",
+    "summary": "Araç ara",
+    "description": "Koordinat, tarih ve saat ile müsait araçları arar. Fiyatlar acenta fiyatlandırması dahil döner.\nMinimum önceden rezervasyon süresi sağlanmıyorsa 422 döner ve `errors` içinde `min_hours`,\n`suggested_date`, `suggested_time` alanları bulunur.\n",
+    "tags": [
+     "Transfer"
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "from_lat",
+         "from_lng",
+         "to_lat",
+         "to_lng",
+         "date",
+         "time",
+         "passengers"
+        ],
+        "properties": {
+         "from_lat": {
+          "type": "number",
+          "minimum": -90,
+          "maximum": 90,
+          "examples": [
+           36.8987
+          ]
+         },
+         "from_lng": {
+          "type": "number",
+          "minimum": -180,
+          "maximum": 180,
+          "examples": [
+           30.8005
+          ]
+         },
+         "to_lat": {
+          "type": "number",
+          "minimum": -90,
+          "maximum": 90,
+          "examples": [
+           36.86
+          ]
+         },
+         "to_lng": {
+          "type": "number",
+          "minimum": -180,
+          "maximum": 180,
+          "examples": [
+           31.05
+          ]
+         },
+         "date": {
+          "type": "string",
+          "format": "date",
+          "description": "Alış tarihi (YYYY-MM-DD). Geçmiş tarih kabul edilmez.",
+          "examples": [
+           "2027-05-15"
+          ]
+         },
+         "time": {
+          "type": "string",
+          "pattern": "^\\d{2}:\\d{2}$",
+          "description": "Alış saati (HH:MM).",
+          "examples": [
+           "14:00"
+          ]
+         },
+         "passengers": {
+          "type": "integer",
+          "minimum": 1,
+          "examples": [
+           3
+          ]
+         },
+         "currency": {
+          "$ref": "#/components/schemas/Currency"
+         },
+         "transfer_type": {
+          "$ref": "#/components/schemas/TransferType"
+         },
+         "language": {
+          "$ref": "#/components/schemas/Language"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Araç listesi",
+      "content": {
+       "application/json": {
+        "schema": {
+         "allOf": [
+          {
+           "$ref": "#/components/schemas/SuccessEnvelope"
+          },
+          {
+           "type": "object",
+           "properties": {
+            "data": {
+             "$ref": "#/components/schemas/SearchData"
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     },
+     "400": {
+      "$ref": "#/components/responses/InvalidJson"
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "403": {
+      "$ref": "#/components/responses/Forbidden"
+     },
+     "413": {
+      "$ref": "#/components/responses/TooLarge"
+     },
+     "422": {
+      "$ref": "#/components/responses/ValidationError"
+     },
+     "429": {
+      "$ref": "#/components/responses/RateLimited"
+     },
+     "503": {
+      "$ref": "#/components/responses/ServiceBusy"
+     }
+    }
+   }
+  },
+  "/quote": {
+   "post": {
+    "operationId": "quoteVehicles",
+    "summary": "Hızlı fiyat teklifi",
+    "description": "`/search` ile aynı acenta fiyatlandırmasını kullanır ama daha hafiftir. Tarih ve saat zorunlu değildir.\n`date` gönderilirse sezonluk fiyat ayarı uygulanır, gönderilmezse uygulanmaz. Yanıttaki `estimate`\nalanı `true` döner, kesin fiyat için `/search` ve `/checkout` kullanılmalıdır.\n`transfer_type` roundtrip ise `return_date` zorunludur. oneway iken `return_date` veya `return_time`\ngönderilirse 422 döner.\n",
+    "tags": [
+     "Transfer"
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "from_lat",
+         "from_lng",
+         "to_lat",
+         "to_lng"
+        ],
+        "properties": {
+         "from_lat": {
+          "type": "number",
+          "minimum": -90,
+          "maximum": 90
+         },
+         "from_lng": {
+          "type": "number",
+          "minimum": -180,
+          "maximum": 180
+         },
+         "to_lat": {
+          "type": "number",
+          "minimum": -90,
+          "maximum": 90
+         },
+         "to_lng": {
+          "type": "number",
+          "minimum": -180,
+          "maximum": 180
+         },
+         "date": {
+          "type": "string",
+          "format": "date",
+          "description": "Sezonluk fiyat ayarı için isteğe bağlı alış tarihi."
+         },
+         "vehicle_id": {
+          "type": "integer",
+          "description": "Tek araç fiyatı. Belirtilmezse aktif tüm araçlar döner."
+         },
+         "currency": {
+          "$ref": "#/components/schemas/Currency"
+         },
+         "transfer_type": {
+          "$ref": "#/components/schemas/TransferType"
+         },
+         "return_date": {
+          "type": "string",
+          "format": "date"
+         },
+         "return_time": {
+          "type": "string",
+          "pattern": "^\\d{2}:\\d{2}$"
+         },
+         "language": {
+          "$ref": "#/components/schemas/Language"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Fiyat teklifi",
+      "content": {
+       "application/json": {
+        "schema": {
+         "allOf": [
+          {
+           "$ref": "#/components/schemas/SuccessEnvelope"
+          },
+          {
+           "type": "object",
+           "properties": {
+            "data": {
+             "$ref": "#/components/schemas/QuoteData"
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     },
+     "400": {
+      "$ref": "#/components/responses/InvalidJson"
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "403": {
+      "$ref": "#/components/responses/Forbidden"
+     },
+     "413": {
+      "$ref": "#/components/responses/TooLarge"
+     },
+     "422": {
+      "$ref": "#/components/responses/ValidationError"
+     },
+     "429": {
+      "$ref": "#/components/responses/RateLimited"
+     },
+     "503": {
+      "$ref": "#/components/responses/ServiceBusy"
+     }
+    }
+   }
+  },
+  "/vehicles": {
+   "get": {
+    "operationId": "listVehicles",
+    "summary": "Araç listesi",
+    "description": "Aktif araç sınıflarını fiyat bilgisi olmadan listeler.",
+    "tags": [
+     "Transfer"
+    ],
+    "parameters": [
+     {
+      "name": "language",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "$ref": "#/components/schemas/Language"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Araç listesi",
+      "content": {
+       "application/json": {
+        "schema": {
+         "allOf": [
+          {
+           "$ref": "#/components/schemas/SuccessEnvelope"
+          },
+          {
+           "type": "object",
+           "properties": {
+            "data": {
+             "type": "object",
+             "properties": {
+              "vehicles": {
+               "type": "array",
+               "items": {
+                "$ref": "#/components/schemas/Vehicle"
+               }
+              },
+              "count": {
+               "type": "integer"
+              },
+              "sandbox": {
+               "type": "boolean",
+               "description": "Yalnız test modunda bulunur."
+              }
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "403": {
+      "$ref": "#/components/responses/Forbidden"
+     },
+     "405": {
+      "$ref": "#/components/responses/MethodNotAllowed"
+     },
+     "413": {
+      "$ref": "#/components/responses/TooLarge"
+     }
+    }
+   }
+  },
+  "/min_advance": {
+   "get": {
+    "operationId": "getMinAdvance",
+    "summary": "Minimum rezervasyon süresi",
+    "description": "Verilen rota için en az kaç saat önceden rezervasyon yapılması gerektiğini döner.",
+    "tags": [
+     "Transfer"
+    ],
+    "parameters": [
+     {
+      "name": "from_lat",
+      "in": "query",
+      "required": true,
+      "schema": {
+       "type": "number",
+       "minimum": -90,
+       "maximum": 90
+      }
+     },
+     {
+      "name": "from_lng",
+      "in": "query",
+      "required": true,
+      "schema": {
+       "type": "number",
+       "minimum": -180,
+       "maximum": 180
+      }
+     },
+     {
+      "name": "to_lat",
+      "in": "query",
+      "required": true,
+      "schema": {
+       "type": "number",
+       "minimum": -90,
+       "maximum": 90
+      }
+     },
+     {
+      "name": "to_lng",
+      "in": "query",
+      "required": true,
+      "schema": {
+       "type": "number",
+       "minimum": -180,
+       "maximum": 180
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Minimum saat",
+      "content": {
+       "application/json": {
+        "schema": {
+         "allOf": [
+          {
+           "$ref": "#/components/schemas/SuccessEnvelope"
+          },
+          {
+           "type": "object",
+           "properties": {
+            "data": {
+             "type": "object",
+             "properties": {
+              "min_advance_hours": {
+               "type": "number"
+              }
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "403": {
+      "$ref": "#/components/responses/Forbidden"
+     },
+     "405": {
+      "$ref": "#/components/responses/MethodNotAllowed"
+     },
+     "413": {
+      "$ref": "#/components/responses/TooLarge"
+     },
+     "422": {
+      "$ref": "#/components/responses/ValidationError"
+     }
+    }
+   }
+  },
+  "/checkout": {
+   "post": {
+    "operationId": "createCheckout",
+    "summary": "Sipariş oturumu oluştur",
+    "description": "Seçilen araç için sipariş oturumu oluşturur. Oturum 30 dakika geçerlidir.\nFiyat bu çağrıda sunucuda hesaplanır ve oturuma kilitlenir. İstemciden gelen tutar kullanılmaz.\n\n`X-Idempotency-Key` gönderilirse aynı acente ve aynı anahtarla gelen tekrar istek yeni oturum açmaz,\nilk oturumun bilgisini döner (`message` değeri `Checkout session created (idempotent)` olur).\n\n`return_url` ve `cancel_url` kuralları: yalnız `https` kabul edilir, kullanıcı adı veya parola içeremez,\nport belirtilirse 443 olmalıdır. Alan adı, Tourer alan adları (`tourertravel.com`, `www.tourertravel.com`,\n`test.tourertravel.com`) veya acentanın panelde tanımlı izinli dönüş alan adları arasında olmalıdır.\nAksi halde 422 döner.\n\nAcenta ödeme tahsilatını kendisi yapıyorsa (`external` modu) `checkout_url` null döner.\nBu durumda ödeme `/payment` ile `payment_method: external` kullanılarak tamamlanır.\n",
+    "tags": [
+     "Booking"
+    ],
+    "parameters": [
+     {
+      "name": "X-Idempotency-Key",
+      "in": "header",
+      "required": false,
+      "description": "En fazla 128 karakter. Daha uzunsa ilk 128 karakter kullanılır.",
+      "schema": {
+       "type": "string",
+       "maxLength": 128
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "vehicle_id",
+         "from_lat",
+         "from_lng",
+         "to_lat",
+         "to_lng",
+         "from_name",
+         "to_name",
+         "date",
+         "time",
+         "passengers"
+        ],
+        "properties": {
+         "vehicle_id": {
+          "type": "integer",
+          "examples": [
+           37
+          ]
+         },
+         "from_lat": {
+          "type": "number",
+          "minimum": -90,
+          "maximum": 90
+         },
+         "from_lng": {
+          "type": "number",
+          "minimum": -180,
+          "maximum": 180
+         },
+         "to_lat": {
+          "type": "number",
+          "minimum": -90,
+          "maximum": 90
+         },
+         "to_lng": {
+          "type": "number",
+          "minimum": -180,
+          "maximum": 180
+         },
+         "from_name": {
+          "type": "string",
+          "maxLength": 255,
+          "examples": [
+           "Antalya Havalimanı (AYT)"
+          ]
+         },
+         "to_name": {
+          "type": "string",
+          "maxLength": 255,
+          "examples": [
+           "Belek"
+          ]
+         },
+         "date": {
+          "type": "string",
+          "format": "date",
+          "examples": [
+           "2027-05-15"
+          ]
+         },
+         "time": {
+          "type": "string",
+          "pattern": "^\\d{2}:\\d{2}$",
+          "examples": [
+           "14:00"
+          ]
+         },
+         "passengers": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Araç kapasitesini aşamaz."
+         },
+         "transfer_type": {
+          "$ref": "#/components/schemas/TransferType"
+         },
+         "return_date": {
+          "type": "string",
+          "format": "date",
+          "description": "roundtrip için zorunludur."
+         },
+         "return_time": {
+          "type": "string",
+          "pattern": "^\\d{2}:\\d{2}$",
+          "description": "Verilmezse 00:00 kullanılır."
+         },
+         "currency": {
+          "$ref": "#/components/schemas/Currency"
+         },
+         "language": {
+          "type": "string",
+          "enum": [
+           "tr",
+           "en",
+           "de",
+           "fr",
+           "es",
+           "ru"
+          ],
+          "default": "en",
+          "description": "Müşteriye giden e-posta ve voucher dili."
+         },
+         "return_url": {
+          "type": "string",
+          "format": "uri",
+          "description": "Ödeme sonrası dönüş adresi. Kurallar yukarıda."
+         },
+         "cancel_url": {
+          "type": "string",
+          "format": "uri",
+          "description": "Ödeme vazgeçildiğinde dönüş adresi. return_url ile aynı kurallar."
+         },
+         "extras": {
+          "$ref": "#/components/schemas/Extras"
+         },
+         "partner_ref": {
+          "type": "string",
+          "description": "Acentanın kendi referansı. Bildirimlerde ve sipariş yanıtında geri döner."
+         },
+         "final_customer_price": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1000000,
+          "description": "Acentanın son müşteriye uyguladığı nihai fiyat (TRY). Yalnız raporlama içindir, tahsilatı etkilemez."
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Oturum oluşturuldu",
+      "content": {
+       "application/json": {
+        "schema": {
+         "allOf": [
+          {
+           "$ref": "#/components/schemas/SuccessEnvelope"
+          },
+          {
+           "type": "object",
+           "properties": {
+            "data": {
+             "$ref": "#/components/schemas/CheckoutData"
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     },
+     "400": {
+      "$ref": "#/components/responses/InvalidJson"
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "403": {
+      "$ref": "#/components/responses/Forbidden"
+     },
+     "404": {
+      "$ref": "#/components/responses/NotFound"
+     },
+     "413": {
+      "$ref": "#/components/responses/TooLarge"
+     },
+     "422": {
+      "$ref": "#/components/responses/ValidationError"
+     },
+     "429": {
+      "$ref": "#/components/responses/RateLimited"
+     },
+     "503": {
+      "$ref": "#/components/responses/ServiceBusy"
+     }
+    }
+   }
+  },
+  "/payment": {
+   "post": {
+    "operationId": "payOrder",
+    "summary": "Ödemeyi tamamla",
+    "description": "Sipariş oturumunu ödeme yöntemiyle tamamlar ve rezervasyonu oluşturur.\n\n- `cash`: rezervasyon hemen `confirmed` olur.\n- `card`: 3D Secure zorunludur. Yanıt `requires_3ds: true` ve base64 kodlu `threeds_html` içerir.\n  Bu HTML müşteriye gösterilir. Ödeme sonucu `payment.success` veya `payment.failed` bildirimiyle\n  ve `/order_status` ile izlenir.\n- `external`: yalnız harici tahsilat modundaki acentalar kullanabilir. O modda `cash` ve `card`\n  kabul edilmez. Acentanın izinli yöntemi yalnız kart veya yalnız nakit ise diğeri 403 döner.\n\nEkstra hizmetler checkout sırasında kilitlenir. Burada gönderilirse checkout ile aynı olmalıdır.\nAynı acente, aynı güzergah, aynı tarih ve aynı müşteri e-postasıyla 30 dakika içinde ikinci bir ödeme\n409 döner ve `errors.duplicate_of` önceki rezervasyonu gösterir.\nKart bilgisi istek kayıtlarında maskelenir.\n",
+    "tags": [
+     "Booking"
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "order_token",
+         "payment_method",
+         "customer"
+        ],
+        "properties": {
+         "order_token": {
+          "type": "string",
+          "maxLength": 128
+         },
+         "payment_method": {
+          "type": "string",
+          "enum": [
+           "cash",
+           "card",
+           "external"
+          ]
+         },
+         "customer": {
+          "type": "object",
+          "required": [
+           "first_name",
+           "last_name",
+           "email",
+           "phone"
+          ],
+          "properties": {
+           "first_name": {
+            "type": "string"
+           },
+           "last_name": {
+            "type": "string"
+           },
+           "email": {
+            "type": "string",
+            "format": "email"
+           },
+           "phone": {
+            "type": "string"
+           },
+           "city": {
+            "type": "string"
+           },
+           "country": {
+            "type": "string"
+           },
+           "zip_code": {
+            "type": "string"
+           },
+           "address": {
+            "type": "string"
+           }
+          }
+         },
+         "card": {
+          "type": "object",
+          "description": "payment_method card ise zorunludur. AMEX kartlar yalnız TRY siparişlerde geçerlidir.",
+          "required": [
+           "holder",
+           "number",
+           "expire_month",
+           "expire_year",
+           "cvv"
+          ],
+          "properties": {
+           "holder": {
+            "type": "string"
+           },
+           "number": {
+            "type": "string",
+            "description": "Luhn doğrulamasından geçmelidir.",
+            "examples": [
+             "4111111111111111"
+            ]
+           },
+           "expire_month": {
+            "type": "string",
+            "examples": [
+             "12"
+            ]
+           },
+           "expire_year": {
+            "type": "string",
+            "examples": [
+             "2030"
+            ]
+           },
+           "cvv": {
+            "type": "string",
+            "examples": [
+             "000"
+            ]
+           },
+           "installment": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 1
+           }
+          }
+         },
+         "passenger": {
+          "type": "object",
+          "description": "Yolcu ve uçuş bilgileri. Tanınan anahtarlar aşağıdadır, diğer anahtarlar yolcu verisi olarak saklanır.",
+          "properties": {
+           "passenger_count": {
+            "type": "integer",
+            "description": "Checkout'taki sayıdan farklıysa ve araç kapasitesini aşmıyorsa güncellenir, aşarsa 422 döner."
+           },
+           "flight_number": {
+            "type": "string",
+            "maxLength": 20
+           },
+           "flight_no": {
+            "type": "string",
+            "maxLength": 20,
+            "description": "flight_number için eş anlamlı anahtar."
+           },
+           "airline": {
+            "type": "string"
+           },
+           "special_requirements": {
+            "type": "string",
+            "description": "Gidiş notu."
+           },
+           "return_special_requirements": {
+            "type": "string",
+            "description": "Dönüş notu."
+           }
+          },
+          "additionalProperties": true
+         },
+         "extras": {
+          "$ref": "#/components/schemas/Extras"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Ödeme tamamlandı veya 3D Secure yönlendirmesi gerekiyor",
+      "content": {
+       "application/json": {
+        "schema": {
+         "allOf": [
+          {
+           "$ref": "#/components/schemas/SuccessEnvelope"
+          },
+          {
+           "type": "object",
+           "properties": {
+            "data": {
+             "$ref": "#/components/schemas/PaymentData"
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     },
+     "400": {
+      "$ref": "#/components/responses/InvalidJson"
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "403": {
+      "$ref": "#/components/responses/Forbidden"
+     },
+     "409": {
+      "description": "Aynı transfer kısa süre önce aynı bilgilerle rezerve edilmiş",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "410": {
+      "description": "Sipariş oturumu bulunamadı, süresi doldu veya zaten işleniyor",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "413": {
+      "$ref": "#/components/responses/TooLarge"
+     },
+     "422": {
+      "$ref": "#/components/responses/ValidationError"
+     },
+     "429": {
+      "description": "Hız sınırı aşıldı (dakikada 10). Bu uçta Retry-After başlığı gönderilmez.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "500": {
+      "description": "Rezervasyon veya ödeme işlenemedi",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "502": {
+      "description": "iyzico 3D Secure başlatılamadı. Sipariş tekrar pending durumuna döner.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/order_status": {
+   "get": {
+    "operationId": "getOrderStatus",
+    "summary": "Sipariş durumunu sorgula",
+    "description": "Sipariş token'ı ile durum, fiyat ve şoför bilgisini döner. Yalnız çağıran acentaya ait siparişler görülür.\nSüresi dolmuş pending bir sipariş bu çağrıda `expired` olarak işaretlenir.\nAraç adı `language` parametresine göre döner.\n",
+    "tags": [
+     "Booking"
+    ],
+    "parameters": [
+     {
+      "name": "token",
+      "in": "query",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "maxLength": 128
+      }
+     },
+     {
+      "name": "language",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "$ref": "#/components/schemas/Language"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Sipariş bilgileri",
+      "content": {
+       "application/json": {
+        "schema": {
+         "allOf": [
+          {
+           "$ref": "#/components/schemas/SuccessEnvelope"
+          },
+          {
+           "type": "object",
+           "properties": {
+            "data": {
+             "$ref": "#/components/schemas/OrderStatusData"
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "403": {
+      "$ref": "#/components/responses/Forbidden"
+     },
+     "404": {
+      "$ref": "#/components/responses/NotFound"
+     },
+     "405": {
+      "$ref": "#/components/responses/MethodNotAllowed"
+     },
+     "413": {
+      "$ref": "#/components/responses/TooLarge"
+     },
+     "422": {
+      "$ref": "#/components/responses/ValidationError"
+     },
+     "429": {
+      "$ref": "#/components/responses/RateLimited"
+     }
+    }
+   }
+  },
+  "/booking": {
+   "patch": {
+    "operationId": "updateBooking",
+    "summary": "Rezervasyonu düzenle",
+    "description": "Rezervasyonun müşteri, uçuş, not ve yolcu bilgilerini günceller.\nGüzergah, tarih, araç ve fiyat bu uçla değiştirilemez.\nPATCH desteklemeyen istemciler `POST` ile `X-HTTP-Method-Override: PATCH` başlığı gönderebilir.\nYalnız gönderilen alanlar işlenir. Değişen alan yoksa `no_op: true` döner.\nİptal edilmiş, iade edilmiş veya ödemesi başarısız rezervasyon düzenlenemez (409).\nBaşarılı değişiklikte `booking.updated` bildirimi gönderilir.\n",
+    "tags": [
+     "Booking"
+    ],
+    "parameters": [
+     {
+      "name": "X-HTTP-Method-Override",
+      "in": "header",
+      "required": false,
+      "description": "POST ile gönderilen istekte değeri PATCH olmalıdır.",
+      "schema": {
+       "type": "string",
+       "enum": [
+        "PATCH"
+       ]
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "booking_id"
+        ],
+        "properties": {
+         "booking_id": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Rezervasyon numarası (PTR- ile başlayan) veya kısa kod (TT-XXXXXX)."
+         },
+         "customer": {
+          "type": "object",
+          "properties": {
+           "name": {
+            "type": "string",
+            "maxLength": 255
+           },
+           "email": {
+            "type": "string",
+            "format": "email"
+           },
+           "phone": {
+            "type": "string",
+            "description": "6 ile 30 karakter."
+           }
+          }
+         },
+         "arrival_flight_number": {
+          "type": [
+           "string",
+           "null"
+          ],
+          "maxLength": 50
+         },
+         "arrival_airline": {
+          "type": [
+           "string",
+           "null"
+          ],
+          "maxLength": 100
+         },
+         "departure_flight_number": {
+          "type": [
+           "string",
+           "null"
+          ],
+          "maxLength": 50
+         },
+         "departure_airline": {
+          "type": [
+           "string",
+           "null"
+          ],
+          "maxLength": 100
+         },
+         "return_arrival_flight_number": {
+          "type": [
+           "string",
+           "null"
+          ],
+          "maxLength": 50
+         },
+         "return_arrival_airline": {
+          "type": [
+           "string",
+           "null"
+          ],
+          "maxLength": 100
+         },
+         "return_departure_flight_number": {
+          "type": [
+           "string",
+           "null"
+          ],
+          "maxLength": 50
+         },
+         "return_departure_airline": {
+          "type": [
+           "string",
+           "null"
+          ],
+          "maxLength": 100
+         },
+         "outbound_note": {
+          "type": [
+           "string",
+           "null"
+          ],
+          "maxLength": 1000
+         },
+         "return_note": {
+          "type": [
+           "string",
+           "null"
+          ],
+          "maxLength": 1000
+         },
+         "comments": {
+          "type": [
+           "string",
+           "null"
+          ],
+          "description": "Gidiş ve dönüş notlarını tek metin olarak değiştirir."
+         },
+         "passenger_data": {
+          "type": [
+           "object",
+           "null"
+          ],
+          "description": "Yolcu listesi. null gönderilirse temizlenir.",
+          "additionalProperties": true
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Güncelleme sonucu",
+      "content": {
+       "application/json": {
+        "schema": {
+         "allOf": [
+          {
+           "$ref": "#/components/schemas/SuccessEnvelope"
+          },
+          {
+           "type": "object",
+           "properties": {
+            "data": {
+             "type": "object",
+             "properties": {
+              "booking_id": {
+               "type": "string"
+              },
+              "short_code": {
+               "type": [
+                "string",
+                "null"
+               ]
+              },
+              "updated": {
+               "type": "array",
+               "description": "Değişen alanların adları.",
+               "items": {
+                "type": "string"
+               }
+              },
+              "no_op": {
+               "type": "boolean"
+              }
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     },
+     "400": {
+      "$ref": "#/components/responses/InvalidJson"
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "403": {
+      "$ref": "#/components/responses/Forbidden"
+     },
+     "404": {
+      "$ref": "#/components/responses/NotFound"
+     },
+     "405": {
+      "$ref": "#/components/responses/MethodNotAllowed"
+     },
+     "409": {
+      "description": "Rezervasyon iptal, iade veya ödeme hatası durumunda olduğu için düzenlenemez",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "413": {
+      "$ref": "#/components/responses/TooLarge"
+     },
+     "422": {
+      "$ref": "#/components/responses/ValidationError"
+     },
+     "429": {
+      "$ref": "#/components/responses/RateLimited"
+     }
+    }
+   }
+  },
+  "/cancel": {
+   "post": {
+    "operationId": "cancelOrder",
+    "summary": "Siparişi iptal et",
+    "description": "Siparişi iptal eder. Yalnız `pending`, `paid` ve `confirmed` durumları iptal edilebilir.\nTransfer saatine 24 saatten az kaldıysa 422 döner ve `errors` içinde `hours_until_pickup` ile\n`free_cancellation_deadline` bulunur. Kartla ödenmiş sipariş için iyzico iadesi başlatılır.\nİade başarısızsa `status` cancelled kalır ve iade elle işlenir.\nİptal sonrası `order.cancelled` bildirimi gönderilir.\n",
+    "tags": [
+     "Booking"
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "order_token"
+        ],
+        "properties": {
+         "order_token": {
+          "type": "string",
+          "maxLength": 128
+         },
+         "reason": {
+          "type": "string",
+          "default": "Partner cancellation request"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "İptal edildi",
+      "content": {
+       "application/json": {
+        "schema": {
+         "allOf": [
+          {
+           "$ref": "#/components/schemas/SuccessEnvelope"
+          },
+          {
+           "type": "object",
+           "properties": {
+            "data": {
+             "$ref": "#/components/schemas/CancelData"
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     },
+     "400": {
+      "$ref": "#/components/responses/InvalidJson"
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "403": {
+      "$ref": "#/components/responses/Forbidden"
+     },
+     "404": {
+      "$ref": "#/components/responses/NotFound"
+     },
+     "405": {
+      "$ref": "#/components/responses/MethodNotAllowed"
+     },
+     "409": {
+      "description": "Sipariş zaten iptal edilmiş",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "413": {
+      "$ref": "#/components/responses/TooLarge"
+     },
+     "422": {
+      "$ref": "#/components/responses/ValidationError"
+     },
+     "429": {
+      "$ref": "#/components/responses/RateLimited"
+     }
+    }
+   }
+  }
+ },
+ "webhooks": {
+  "payment.success": {
+   "post": {
+    "operationId": "webhookPaymentSuccess",
+    "summary": "Ödeme alındı",
+    "description": "Kart ödemesi tamamlandığında, nakit veya harici ödemeli rezervasyon oluştuğunda gönderilir.",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/WebhookPayment"
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/XTourerSignature"
+     },
+     {
+      "$ref": "#/components/parameters/XTourerSignaturePrevious"
+     },
+     {
+      "$ref": "#/components/parameters/XTourerTimestamp"
+     },
+     {
+      "$ref": "#/components/parameters/XTourerEventId"
+     },
+     {
+      "$ref": "#/components/parameters/XTourerEvent"
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Alındı. 2xx dışındaki yanıtlar başarısız sayılır ve yeniden denenir."
+     }
+    }
+   }
+  },
+  "payment.failed": {
+   "post": {
+    "operationId": "webhookPaymentFailed",
+    "summary": "Ödeme başarısız",
+    "description": "Kart ödemesi başarısız olduğunda gönderilir. `error_code` varsa eklenir.",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/WebhookPayment"
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/XTourerSignature"
+     },
+     {
+      "$ref": "#/components/parameters/XTourerSignaturePrevious"
+     },
+     {
+      "$ref": "#/components/parameters/XTourerTimestamp"
+     },
+     {
+      "$ref": "#/components/parameters/XTourerEventId"
+     },
+     {
+      "$ref": "#/components/parameters/XTourerEvent"
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Alındı"
+     }
+    }
+   }
+  },
+  "order.cancelled": {
+   "post": {
+    "operationId": "webhookOrderCancelled",
+    "summary": "Sipariş iptal edildi",
+    "description": "`cancelled_by` iptalin kaynağını belirtir: `partner` (API çağrısı), `partner_panel` (acenta paneli)\nveya `admin` (Tourer operasyon ekibi).\n",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/WebhookOrderCancelled"
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/XTourerSignature"
+     },
+     {
+      "$ref": "#/components/parameters/XTourerSignaturePrevious"
+     },
+     {
+      "$ref": "#/components/parameters/XTourerTimestamp"
+     },
+     {
+      "$ref": "#/components/parameters/XTourerEventId"
+     },
+     {
+      "$ref": "#/components/parameters/XTourerEvent"
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Alındı"
+     }
+    }
+   }
+  },
+  "booking.updated": {
+   "post": {
+    "operationId": "webhookBookingUpdated",
+    "summary": "Rezervasyon düzenlendi",
+    "description": "`PATCH /booking` ile değişiklik yapıldığında gönderilir. `updated` değişen alan adlarını listeler.",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/WebhookBookingUpdated"
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/XTourerSignature"
+     },
+     {
+      "$ref": "#/components/parameters/XTourerSignaturePrevious"
+     },
+     {
+      "$ref": "#/components/parameters/XTourerTimestamp"
+     },
+     {
+      "$ref": "#/components/parameters/XTourerEventId"
+     },
+     {
+      "$ref": "#/components/parameters/XTourerEvent"
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Alındı"
+     }
+    }
+   }
+  },
+  "order.driver_assigned": {
+   "post": {
+    "operationId": "webhookDriverAssigned",
+    "summary": "Şoför atandı",
+    "description": "Gidiş veya dönüş bacağına şoför atandığında gönderilir.",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/WebhookDriver"
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/XTourerSignature"
+     },
+     {
+      "$ref": "#/components/parameters/XTourerSignaturePrevious"
+     },
+     {
+      "$ref": "#/components/parameters/XTourerTimestamp"
+     },
+     {
+      "$ref": "#/components/parameters/XTourerEventId"
+     },
+     {
+      "$ref": "#/components/parameters/XTourerEvent"
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Alındı"
+     }
+    }
+   }
+  },
+  "order.driver_unassigned": {
+   "post": {
+    "operationId": "webhookDriverUnassigned",
+    "summary": "Şoför ataması kaldırıldı",
+    "description": "Bacaktaki şoför ataması kalktığında gönderilir. `driver` null olur.",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/WebhookDriver"
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/XTourerSignature"
+     },
+     {
+      "$ref": "#/components/parameters/XTourerSignaturePrevious"
+     },
+     {
+      "$ref": "#/components/parameters/XTourerTimestamp"
+     },
+     {
+      "$ref": "#/components/parameters/XTourerEventId"
+     },
+     {
+      "$ref": "#/components/parameters/XTourerEvent"
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Alındı"
+     }
+    }
+   }
+  },
+  "pricing.changed": {
+   "post": {
+    "operationId": "webhookPricingChanged",
+    "summary": "Fiyatlar güncellendi",
+    "description": "Tourer araç fiyatları güncellendiğinde, API erişimi açık ve bildirim adresi tanımlı tüm acentalara gönderilir.\nFiyat önbelleğinizi yenileyin. En fazla dakikada bir gönderilir.\n",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/WebhookPricingChanged"
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/XTourerSignature"
+     },
+     {
+      "$ref": "#/components/parameters/XTourerSignaturePrevious"
+     },
+     {
+      "$ref": "#/components/parameters/XTourerTimestamp"
+     },
+     {
+      "$ref": "#/components/parameters/XTourerEventId"
+     },
+     {
+      "$ref": "#/components/parameters/XTourerEvent"
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Alındı"
+     }
+    }
+   }
+  },
+  "test.ping": {
+   "post": {
+    "operationId": "webhookTestPing",
+    "summary": "Bağlantı testi",
+    "description": "Acenta panelindeki bildirim adresi testinde gönderilir.",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "event": {
+          "type": "string",
+          "const": "test.ping"
+         },
+         "message": {
+          "type": "string"
+         },
+         "agency_id": {
+          "type": "integer"
+         },
+         "timestamp": {
+          "type": "string",
+          "format": "date-time"
+         }
+        }
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/XTourerSignature"
+     },
+     {
+      "$ref": "#/components/parameters/XTourerSignaturePrevious"
+     },
+     {
+      "$ref": "#/components/parameters/XTourerTimestamp"
+     },
+     {
+      "$ref": "#/components/parameters/XTourerEventId"
+     },
+     {
+      "$ref": "#/components/parameters/XTourerEvent"
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Alındı"
+     }
+    }
+   }
+  }
+ },
+ "components": {
+  "securitySchemes": {
+   "partnerKey": {
+    "type": "apiKey",
+    "in": "header",
+    "name": "X-Partner-Key",
+    "description": "API anahtarı. Production anahtarı `pk_` ile başlar, test modu anahtarı `pk_test_` ile başlar."
+   },
+   "partnerTimestamp": {
+    "type": "apiKey",
+    "in": "header",
+    "name": "X-Partner-Timestamp",
+    "description": "Unix zaman damgası (saniye). Sunucu saatinden en fazla 60 saniye sapabilir."
+   },
+   "partnerNonce": {
+    "type": "apiKey",
+    "in": "header",
+    "name": "X-Partner-Nonce",
+    "description": "8 ile 128 karakter arası, her istekte tekil rastgele metin."
+   },
+   "partnerSignature": {
+    "type": "apiKey",
+    "in": "header",
+    "name": "X-Partner-Signature",
+    "description": "Onaltılık küçük harf HMAC-SHA256. Anahtar `api_secret`, imzalanan metin\n`METHOD\\nPATH\\nQUERY\\nTIMESTAMP\\nNONCE\\nSHA256(BODY)`.\n"
+   }
+  },
+  "parameters": {
+   "XTourerSignature": {
+    "name": "X-Tourer-Signature",
+    "in": "header",
+    "required": true,
+    "description": "`sha256=` önekli HMAC-SHA256. İmzalanan metin `EVENT_ID.TIMESTAMP.GÖVDE`, anahtar acentanın webhook sırrıdır.\nKarşılaştırmada sabit süreli karşılaştırma kullanın.\n",
+    "schema": {
+     "type": "string",
+     "examples": [
+      "sha256=0123456789abcdef"
+     ]
+    }
+   },
+   "XTourerSignaturePrevious": {
+    "name": "X-Tourer-Signature-Previous",
+    "in": "header",
+    "required": false,
+    "description": "Webhook sırrı yenilendikten sonraki ilk 60 saniyede eski sırla hesaplanmış imza da gönderilir.",
+    "schema": {
+     "type": "string"
+    }
+   },
+   "XTourerTimestamp": {
+    "name": "X-Tourer-Timestamp",
+    "in": "header",
+    "required": true,
+    "description": "Unix zaman damgası. Alıcı tarafta 60 saniye tolerans uygulanması önerilir.",
+    "schema": {
+     "type": "string"
+    }
+   },
+   "XTourerEventId": {
+    "name": "X-Tourer-Event-Id",
+    "in": "header",
+    "required": true,
+    "description": "Her gönderim denemesi için üretilen tekil kimlik (32 karakter). Tekrar işlemeyi önlemek için saklayın.",
+    "schema": {
+     "type": "string"
+    }
+   },
+   "XTourerEvent": {
+    "name": "X-Tourer-Event",
+    "in": "header",
+    "required": true,
+    "description": "Olay adı.",
+    "schema": {
+     "type": "string"
+    }
+   }
+  },
+  "responses": {
+   "InvalidJson": {
+    "description": "Gövde geçerli JSON değil",
+    "content": {
+     "application/json": {
+      "schema": {
+       "$ref": "#/components/schemas/Error"
+      }
+     }
+    }
+   },
+   "Unauthorized": {
+    "description": "Kimlik doğrulama başlıkları eksik, zaman damgası aralık dışı, anahtar geçersiz, nonce tekrar etmiş veya imza uyuşmuyor",
+    "content": {
+     "application/json": {
+      "schema": {
+       "$ref": "#/components/schemas/Error"
+      }
+     }
+    }
+   },
+   "Forbidden": {
+    "description": "Acenta hesabı aktif değil, API erişimi kapalı, IP izinli değil, sipariş bu acentaya ait değil veya ödeme yöntemi bu acentaya açık değil",
+    "content": {
+     "application/json": {
+      "schema": {
+       "$ref": "#/components/schemas/Error"
+      }
+     }
+    }
+   },
+   "NotFound": {
+    "description": "Kayıt bulunamadı",
+    "content": {
+     "application/json": {
+      "schema": {
+       "$ref": "#/components/schemas/Error"
+      }
+     }
+    }
+   },
+   "MethodNotAllowed": {
+    "description": "Metod desteklenmiyor",
+    "content": {
+     "application/json": {
+      "schema": {
+       "$ref": "#/components/schemas/Error"
+      }
+     }
+    }
+   },
+   "TooLarge": {
+    "description": "İstek gövdesi çok büyük",
+    "content": {
+     "application/json": {
+      "schema": {
+       "$ref": "#/components/schemas/Error"
+      }
+     }
+    }
+   },
+   "ValidationError": {
+    "description": "Doğrulama hatası. Alan bazlı mesajlar `errors` içindedir.",
+    "content": {
+     "application/json": {
+      "schema": {
+       "$ref": "#/components/schemas/Error"
+      }
+     }
+    }
+   },
+   "RateLimited": {
+    "description": "Hız sınırı aşıldı",
+    "headers": {
+     "Retry-After": {
+      "description": "Bekleme süresi (saniye)",
+      "schema": {
+       "type": "integer",
+       "examples": [
+        60
+       ]
+      }
+     }
+    },
+    "content": {
+     "application/json": {
+      "schema": {
+       "$ref": "#/components/schemas/Error"
+      }
+     }
+    }
+   },
+   "ServiceBusy": {
+    "description": "Rota servisi şu an meşgul, birkaç dakika sonra tekrar deneyin",
+    "content": {
+     "application/json": {
+      "schema": {
+       "$ref": "#/components/schemas/Error"
+      }
+     }
+    }
+   }
+  },
+  "schemas": {
+   "Currency": {
+    "type": "string",
+    "enum": [
+     "TRY",
+     "EUR",
+     "USD",
+     "GBP",
+     "CHF",
+     "RUB"
+    ],
+    "default": "TRY",
+    "description": "Gösterim para birimi. `/search` ve `/quote` desteklenmeyen değeri TRY'ye çevirir.\n`/checkout` desteklenmeyen değeri 422 ile reddeder. Kur yoksa 422 döner.\n"
+   },
+   "TransferType": {
+    "type": "string",
+    "enum": [
+     "oneway",
+     "roundtrip"
+    ],
+    "default": "oneway"
+   },
+   "Language": {
+    "type": "string",
+    "enum": [
+     "tr",
+     "en",
+     "de",
+     "fr",
+     "es",
+     "ru"
+    ],
+    "default": "tr",
+    "description": "Yanıt dili. Araç adları, özellikler, iptal politikası ve ek hizmet adları bu dilde döner."
+   },
+   "Error": {
+    "type": "object",
+    "required": [
+     "success",
+     "error"
+    ],
+    "properties": {
+     "success": {
+      "type": "boolean",
+      "const": false
+     },
+     "error": {
+      "type": "string"
+     },
+     "errors": {
+      "type": "object",
+      "description": "Alan adı ile mesaj. Bazı hatalarda sayısal alanlar da bulunur (`min_hours`, `hours_until_pickup`).",
+      "additionalProperties": true
+     }
+    }
+   },
+   "SuccessEnvelope": {
+    "type": "object",
+    "required": [
+     "success"
+    ],
+    "properties": {
+     "success": {
+      "type": "boolean",
+      "const": true
+     },
+     "message": {
+      "type": "string"
+     }
+    }
+   },
+   "Extras": {
+    "type": "object",
+    "description": "Anahtarı ek hizmet kodu, değeri adet olan nesne. Örnek `{\"childSeat\": 2}`.\nGeçerli kodlar `/search` ve `/quote` yanıtındaki `extra_services` listesinden alınır.\nHer hizmet için adet 0 ile 10 arasında bir tam sayıdır.\n",
+    "additionalProperties": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 10
+    }
+   },
+   "ExtraService": {
+    "type": "object",
+    "properties": {
+     "key": {
+      "type": "string"
+     },
+     "name": {
+      "type": "string"
+     },
+     "spec": {
+      "type": "string"
+     },
+     "unit_price": {
+      "type": "number"
+     },
+     "currency": {
+      "type": "string"
+     },
+     "unit_price_try": {
+      "type": "number"
+     },
+     "max_quantity": {
+      "type": "integer"
+     },
+     "markup_applied": {
+      "type": "boolean"
+     },
+     "image": {
+      "type": [
+       "string",
+       "null"
+      ]
+     }
+    }
+   },
+   "Vehicle": {
+    "type": "object",
+    "properties": {
+     "vehicle_id": {
+      "type": "integer",
+      "examples": [
+       37
+      ]
+     },
+     "name": {
+      "type": "string",
+      "examples": [
+       "Business"
+      ]
+     },
+     "class_key": {
+      "type": "string",
+      "examples": [
+       "business"
+      ]
+     },
+     "capacity": {
+      "type": "integer",
+      "examples": [
+       4
+      ]
+     },
+     "luggage": {
+      "type": "integer",
+      "examples": [
+       3
+      ]
+     },
+     "image": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "format": "uri"
+     },
+     "features": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "models": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     }
+    }
+   },
+   "CancellationPolicy": {
+    "type": "object",
+    "properties": {
+     "free_cancellation": {
+      "type": "boolean"
+     },
+     "free_cancellation_hours": {
+      "type": "integer"
+     },
+     "refundable": {
+      "type": "boolean"
+     },
+     "text": {
+      "type": "string"
+     }
+    }
+   },
+   "SearchVehicle": {
+    "allOf": [
+     {
+      "$ref": "#/components/schemas/Vehicle"
+     },
+     {
+      "type": "object",
+      "properties": {
+       "partner_price": {
+        "type": "number",
+        "description": "Acenta fiyatı (TRY)."
+       },
+       "display_price": {
+        "type": "number",
+        "description": "İstenen para biriminde gösterim fiyatı."
+       },
+       "currency": {
+        "type": "string"
+       },
+       "cancellation_policy": {
+        "$ref": "#/components/schemas/CancellationPolicy"
+       }
+      }
+     }
+    ]
+   },
+   "PricingInfo": {
+    "type": "object",
+    "properties": {
+     "timestamp": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "cache_ttl_sec": {
+      "type": "integer"
+     },
+     "signature": {
+      "type": "string"
+     }
+    }
+   },
+   "SearchData": {
+    "type": "object",
+    "properties": {
+     "vehicles": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/SearchVehicle"
+      }
+     },
+     "count": {
+      "type": "integer"
+     },
+     "extra_services": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/ExtraService"
+      }
+     },
+     "distance_km": {
+      "type": "number"
+     },
+     "currency": {
+      "type": "string"
+     },
+     "transfer_type": {
+      "type": "string"
+     },
+     "toll_fee": {
+      "type": "number"
+     },
+     "duration_minutes": {
+      "type": "number"
+     },
+     "min_advance_hours": {
+      "type": "number"
+     },
+     "blocked_reason": {
+      "type": "string",
+      "description": "Rota kapalıysa bulunur ve `vehicles` boş döner."
+     },
+     "price_version": {
+      "type": "integer"
+     },
+     "pricing": {
+      "$ref": "#/components/schemas/PricingInfo"
+     },
+     "sandbox": {
+      "type": "boolean",
+      "description": "Yalnız test modunda bulunur."
+     }
+    }
+   },
+   "QuoteData": {
+    "type": "object",
+    "properties": {
+     "quotes": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "vehicle_id": {
+         "type": "integer"
+        },
+        "name": {
+         "type": "string"
+        },
+        "class_key": {
+         "type": "string"
+        },
+        "capacity": {
+         "type": "integer"
+        },
+        "partner_price": {
+         "type": "number"
+        },
+        "display_price": {
+         "type": "number"
+        },
+        "currency": {
+         "type": "string"
+        }
+       }
+      }
+     },
+     "count": {
+      "type": "integer"
+     },
+     "extra_services": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/ExtraService"
+      }
+     },
+     "distance_km": {
+      "type": "number"
+     },
+     "currency": {
+      "type": "string"
+     },
+     "transfer_type": {
+      "type": "string"
+     },
+     "toll_fee": {
+      "type": "number"
+     },
+     "estimate": {
+      "type": "boolean"
+     },
+     "price_version": {
+      "type": "integer"
+     },
+     "pricing": {
+      "$ref": "#/components/schemas/PricingInfo"
+     },
+     "sandbox": {
+      "type": "boolean",
+      "description": "Yalnız test modunda bulunur."
+     }
+    }
+   },
+   "PriceSummary": {
+    "type": "object",
+    "properties": {
+     "total_price": {
+      "type": "number",
+      "description": "Toplam tutar (TRY)."
+     },
+     "vehicle_price": {
+      "type": "number"
+     },
+     "extras_total": {
+      "type": "number"
+     },
+     "display_amount": {
+      "type": "number"
+     },
+     "display_vehicle_price": {
+      "type": "number"
+     },
+     "display_extras_total": {
+      "type": "number"
+     },
+     "display_currency": {
+      "type": "string"
+     },
+     "currency": {
+      "type": "string",
+      "examples": [
+       "TRY"
+      ]
+     }
+    }
+   },
+   "CheckoutData": {
+    "type": "object",
+    "properties": {
+     "checkout_url": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "description": "Tourer ödeme sayfası. Harici tahsilat modundaki acentalarda null."
+     },
+     "order_token": {
+      "type": "string"
+     },
+     "expires_at": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "price_summary": {
+      "$ref": "#/components/schemas/PriceSummary"
+     },
+     "extras": {
+      "$ref": "#/components/schemas/Extras"
+     }
+    }
+   },
+   "PaymentData": {
+    "type": "object",
+    "properties": {
+     "status": {
+      "type": "string",
+      "enum": [
+       "confirmed",
+       "paid",
+       "pending"
+      ],
+      "description": "cash için confirmed, external ve simüle kart için paid, gerçek kart için pending."
+     },
+     "booking_id": {
+      "type": "string"
+     },
+     "short_code": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "payment_method": {
+      "type": "string"
+     },
+     "amount": {
+      "type": "number"
+     },
+     "currency": {
+      "type": "string"
+     },
+     "requires_3ds": {
+      "type": "boolean",
+      "description": "Yalnız kart ödemesinde bulunur."
+     },
+     "threeds_html": {
+      "type": "string",
+      "description": "Base64 kodlu 3D Secure sayfası. Yalnız kart ödemesinde bulunur."
+     },
+     "partner_price": {
+      "type": "number",
+      "description": "Yalnız external yönteminde bulunur."
+     },
+     "partner_price_currency": {
+      "type": "string"
+     },
+     "sandbox": {
+      "type": "boolean",
+      "description": "Yalnız simüle kart ödemesinde bulunur."
+     },
+     "message": {
+      "type": "string"
+     }
+    }
+   },
+   "OrderStatusData": {
+    "type": "object",
+    "properties": {
+     "order_token": {
+      "type": "string"
+     },
+     "partner_ref": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "status": {
+      "type": "string",
+      "enum": [
+       "pending",
+       "processing",
+       "paid",
+       "confirmed",
+       "failed",
+       "expired",
+       "cancelled",
+       "refunded"
+      ]
+     },
+     "booking_id": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "short_code": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "vehicle_name": {
+      "type": "string"
+     },
+     "from": {
+      "type": "string"
+     },
+     "to": {
+      "type": "string"
+     },
+     "pickup_date": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "return_date": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "format": "date-time"
+     },
+     "transfer_type": {
+      "type": "string"
+     },
+     "passengers": {
+      "type": "integer"
+     },
+     "extras": {
+      "$ref": "#/components/schemas/Extras"
+     },
+     "price": {
+      "type": "object",
+      "properties": {
+       "base_price": {
+        "type": "number"
+       },
+       "markup_rate": {
+        "type": "number"
+       },
+       "total_price": {
+        "type": "number"
+       },
+       "commission_amount": {
+        "type": "number"
+       },
+       "display_amount": {
+        "type": "number"
+       },
+       "display_currency": {
+        "type": "string"
+       },
+       "currency": {
+        "type": "string"
+       }
+      }
+     },
+     "driver": {
+      "type": "object",
+      "description": "Bacak bazında şoför bilgisi.",
+      "properties": {
+       "outbound": {
+        "$ref": "#/components/schemas/LegDriver"
+       },
+       "return": {
+        "$ref": "#/components/schemas/LegDriver"
+       }
+      }
+     },
+     "paid_at": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "format": "date-time"
+     },
+     "expires_at": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "created_at": {
+      "type": "string",
+      "format": "date-time"
+     }
+    }
+   },
+   "LegDriver": {
+    "type": "object",
+    "required": [
+     "assigned"
+    ],
+    "properties": {
+     "assigned": {
+      "type": "boolean"
+     },
+     "name": {
+      "type": "string"
+     },
+     "phone": {
+      "type": "string"
+     },
+     "plate": {
+      "type": "string"
+     },
+     "vehicle": {
+      "type": "string"
+     }
+    }
+   },
+   "WebhookDriverInfo": {
+    "type": "object",
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "phone": {
+      "type": "string"
+     },
+     "plate": {
+      "type": "string"
+     },
+     "vehicle": {
+      "type": "string"
+     }
+    }
+   },
+   "RefundInfo": {
+    "type": "object",
+    "properties": {
+     "refunded": {
+      "type": "boolean"
+     },
+     "amount": {
+      "type": [
+       "number",
+       "null"
+      ]
+     },
+     "currency": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "message": {
+      "type": [
+       "string",
+       "null"
+      ]
+     }
+    }
+   },
+   "CancelData": {
+    "type": "object",
+    "properties": {
+     "order_token": {
+      "type": "string"
+     },
+     "booking_id": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "short_code": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "status": {
+      "type": "string",
+      "enum": [
+       "cancelled",
+       "refunded"
+      ]
+     },
+     "reason": {
+      "type": "string"
+     },
+     "refund": {
+      "$ref": "#/components/schemas/RefundInfo"
+     }
+    }
+   },
+   "WebhookBase": {
+    "type": "object",
+    "properties": {
+     "event": {
+      "type": "string"
+     },
+     "order_token": {
+      "type": "string"
+     },
+     "partner_ref": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "booking_id": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "timestamp": {
+      "type": "string",
+      "format": "date-time"
+     }
+    }
+   },
+   "WebhookPayment": {
+    "allOf": [
+     {
+      "$ref": "#/components/schemas/WebhookBase"
+     },
+     {
+      "type": "object",
+      "properties": {
+       "short_code": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "amount": {
+        "type": "number",
+        "description": "Sipariş tutarı (TRY)."
+       },
+       "currency": {
+        "type": "string",
+        "examples": [
+         "TRY"
+        ]
+       },
+       "status": {
+        "type": "string"
+       },
+       "error_code": {
+        "type": "string",
+        "description": "Yalnız payment.failed olayında ve varsa bulunur."
+       },
+       "sandbox": {
+        "type": "boolean",
+        "description": "Yalnız simüle kart ödemesinde bulunur."
+       }
+      }
+     }
+    ]
+   },
+   "WebhookOrderCancelled": {
+    "allOf": [
+     {
+      "$ref": "#/components/schemas/WebhookPayment"
+     },
+     {
+      "type": "object",
+      "properties": {
+       "reason": {
+        "type": "string"
+       },
+       "cancelled_by": {
+        "type": "string",
+        "enum": [
+         "partner",
+         "partner_panel",
+         "admin"
+        ]
+       },
+       "refund_status": {
+        "type": "string",
+        "const": "completed",
+        "description": "Yalnız iade tamamlandıysa bulunur."
+       }
+      }
+     }
+    ]
+   },
+   "WebhookBookingUpdated": {
+    "allOf": [
+     {
+      "$ref": "#/components/schemas/WebhookBase"
+     },
+     {
+      "type": "object",
+      "properties": {
+       "short_code": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "updated": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        }
+       }
+      }
+     }
+    ]
+   },
+   "WebhookDriver": {
+    "allOf": [
+     {
+      "$ref": "#/components/schemas/WebhookBase"
+     },
+     {
+      "type": "object",
+      "properties": {
+       "leg": {
+        "type": "string",
+        "enum": [
+         "outbound",
+         "return"
+        ]
+       },
+       "driver": {
+        "oneOf": [
+         {
+          "$ref": "#/components/schemas/WebhookDriverInfo"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       }
+      }
+     }
+    ]
+   },
+   "WebhookPricingChanged": {
+    "type": "object",
+    "properties": {
+     "event": {
+      "type": "string",
+      "const": "pricing.changed"
+     },
+     "price_version": {
+      "type": "integer"
+     },
+     "message": {
+      "type": "string"
+     },
+     "timestamp": {
+      "type": "string",
+      "format": "date-time"
+     }
+    }
+   }
+  }
+ },
+ "x-source-sha256": "450e1bca1834ad852e2b31f4f9c0c87a166c2802b9b9ad0b31e715bd2e16d540"
+}
