@@ -2,7 +2,19 @@
     "name": "tourertravel/partner-php",
     "description": "PHP client for the Tourer Travel Partner API (HMAC-SHA256 signed requests, webhook verification).",
     "type": "library",
-    "keywords": ["tourer", "transfer", "partner-api", "hmac"],
+    "keywords": [
+        "tourer",
+        "transfer",
+        "partner-api",
+        "hmac"
+    ],
+    "license": "MIT",
+    "homepage": "https://docs.tourertravel.com/en/partner-api/",
+    "support": {
+        "docs": "https://docs.tourertravel.com/en/partner-api/",
+        "issues": "https://github.com/Tourer-Travel/partner-php/issues",
+        "source": "https://github.com/Tourer-Travel/partner-php"
+    },
     "require": {
         "php": ">=8.1",
         "ext-curl": "*",

@@ -1,14 +1,21 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/logo-dark.png">
+    <img src=".github/logo-light.png" alt="Tourer Travel" width="240">
+  </picture>
+</p>
+
 # Tourer Travel Partner API - PHP
 
 Tourer Travel Partner API için PHP istemcisi. İstekleri HMAC-SHA256 ile imzalar ve webhook imzasını doğrular. Bağımlılığı yoktur, yalnız `ext-curl`, `ext-json` ve `ext-hash` gerekir.
 
 [English](#english) | Türkçe
 
-Durum: ilk sürüm hazırlığı. Lisans belirlenecek.
+Durum: 0.x sürümü. Belgeler: https://docs.tourertravel.com/tr/partner-api/
 
 ## Kurulum
 
-PHP 8.1 veya üstü gerekir. Paket henüz yayınlanmadı. Yayınlandığında:
+PHP 8.1 veya üstü gerekir. Kurulum:
 
 ```bash
 composer require tourertravel/partner-php
@@ -104,7 +111,7 @@ Testler ağa çıkmaz. İmza testleri Partner API belgesindeki iki test vektör�
 
 ## Lisans
 
-Lisans belirlenecek.
+MIT. Ayrıntı için `LICENSE` dosyasına bakın.
 
 ---
 
@@ -112,11 +119,11 @@ Lisans belirlenecek.
 
 PHP client for the Tourer Travel Partner API. It signs requests with HMAC-SHA256 and verifies webhook signatures. It has no dependencies, only `ext-curl`, `ext-json` and `ext-hash` are required.
 
-Status: pre-release. License to be decided.
+Status: 0.x release. Docs: https://docs.tourertravel.com/en/partner-api/
 
 ### Install
 
-Requires PHP 8.1 or later. The package is not published yet. Once published:
+Requires PHP 8.1 or later. Install:
 
 ```bash
 composer require tourertravel/partner-php
@@ -178,4 +185,4 @@ The timestamp tolerance is 60 seconds. `X-Tourer-Signature-Previous` is also che
 
 ### License
 
-To be decided.
+MIT. See the `LICENSE` file.
