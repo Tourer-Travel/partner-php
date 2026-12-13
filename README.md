@@ -31,7 +31,7 @@ composer require tourertravel/partner-php
 use TourerTravel\Partner\ApiException;
 use TourerTravel\Partner\Client;
 
-$client = new Client(getenv('TOURER_API_KEY'), getenv('TOURER_API_SECRET'));
+$client = new Client((string) getenv('TOURER_API_KEY'), (string) getenv('TOURER_API_SECRET'));
 
 try {
     $result = $client->searchVehicles([
@@ -76,7 +76,7 @@ use TourerTravel\Partner\Webhook;
 
 $payload = file_get_contents('php://input');
 
-if (!Webhook::verify($payload, $_SERVER, getenv('TOURER_WEBHOOK_SECRET'))) {
+if (!Webhook::verify($payload, $_SERVER, (string) getenv('TOURER_WEBHOOK_SECRET'))) {
     http_response_code(401);
     exit;
 }
@@ -139,7 +139,7 @@ Get `api_key` and `api_secret` from the API settings of the agency panel. Use a 
 use TourerTravel\Partner\ApiException;
 use TourerTravel\Partner\Client;
 
-$client = new Client(getenv('TOURER_API_KEY'), getenv('TOURER_API_SECRET'));
+$client = new Client((string) getenv('TOURER_API_KEY'), (string) getenv('TOURER_API_SECRET'));
 
 try {
     $result = $client->searchVehicles([
@@ -170,7 +170,7 @@ Each method returns the `data` field of the response as an array. See the Partne
 Pass the raw body and the headers. The webhook secret is separate from the API secret.
 
 ```php
-if (!\TourerTravel\Partner\Webhook::verify($payload, $_SERVER, getenv('TOURER_WEBHOOK_SECRET'))) {
+if (!\TourerTravel\Partner\Webhook::verify($payload, $_SERVER, (string) getenv('TOURER_WEBHOOK_SECRET'))) {
     http_response_code(401);
     exit;
 }
