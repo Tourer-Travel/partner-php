@@ -7,6 +7,8 @@
 
 # Tourer Travel Partner API - PHP
 
+[![CI](https://github.com/Tourer-Travel/partner-php/actions/workflows/ci.yml/badge.svg)](https://github.com/Tourer-Travel/partner-php/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 Tourer Travel Partner API için PHP istemcisi. İstekleri HMAC-SHA256 ile imzalar ve webhook imzasını doğrular. Bağımlılığı yoktur, yalnız `ext-curl`, `ext-json` ve `ext-hash` gerekir.
 
 [English](#english) | Türkçe
